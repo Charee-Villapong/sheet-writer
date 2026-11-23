@@ -156,3 +156,73 @@ class TestWriterFixedHeight:
         assert row_dimension_requests(gateway) == [(3, 42)]
         assert result.row_heights == {4: 42}
         assert gateway.state.row_heights[3] == 42
+
+
+# ---- checker: 固定行高の対象では writer と同じ固定値が正 ----
+
+from sheet_writer.checker import check_sheet, fix_sheet
+
+# B2 は WRAP 設定済み（折り返すと2行・推定42px）、A2 は折り返し未設定で
+# 列幅に収まらない内容。固定なしなら wrap・row_height の両方が立つ入力
+CHECKER_FORMATS = [
+    [{}, {}, {}],
+    [{}, {"wrapStrategy": "WRAP"}, {}],
+    [{}, {}, {}],
+]
+
+
+def checker_gateway(row_heights):
+    values = [
+        ["名前", "メモ", "数量"],
+        LONG_ROW,
+        ["def", "y", "20"],
+    ]
+    state = make_state(
+        values,
+        column_widths=[50, 300, 80],
+        row_heights=row_heights,
+        cell_formats=CHECKER_FORMATS,
+    )
+    return FakeGateway(state)
+
+
+def by_kind(violations, kind):
+    return [v for v in violations if v.kind == kind]
+
+
+class TestCheckerWithFixedRowHeight:
+    def test_rows_at_fixed_height_have_no_wrap_or_height_violations(self, m):
+        gateway = checker_gateway([38, FIXED_PX, FIXED_PX])
+        violations = check_sheet(gateway, make_fixed_target(), m)
+        assert by_kind(violations, "wrap") == []
+        assert by_kind(violations, "row_height") == []
+
+    def test_taller_row_is_violation_with_fixed_expected(self, m):
+        gateway = checker_gateway([38, 170, FIXED_PX])
+        violations = check_sheet(gateway, make_fixed_target(), m)
+        height_violations = by_kind(violations, "row_height")
+        assert len(height_violations) == 1
+        assert height_violations[0].location == "2行目"
+        assert height_violations[0].expected == FIXED_PX
+        assert height_violations[0].actual == 170
+
+    def test_fix_lowers_taller_row_to_fixed_height(self, m):
+        gateway = checker_gateway([38, 170, FIXED_PX])
+        fixed = fix_sheet(gateway, make_fixed_target(), m)
+        assert gateway.state.row_heights[1] == FIXED_PX
+        assert any(v.kind == "row_height" and v.location == "2行目" for v in fixed)
+
+    def test_unpinned_target_still_uses_estimate_and_wrap(self, m, make_target):
+        target = make_target(
+            {
+                "A": ColumnPolicy(mode="fit"),
+                "B": ColumnPolicy(mode="wrap", width_px=300),
+                "C": ColumnPolicy(mode="fit"),
+            }
+        )
+        gateway = checker_gateway([38, 26, 26])
+        violations = check_sheet(gateway, target, m)
+        height_violations = by_kind(violations, "row_height")
+        assert len(height_violations) == 1
+        assert height_violations[0].expected == 42
+        assert by_kind(violations, "wrap") != []

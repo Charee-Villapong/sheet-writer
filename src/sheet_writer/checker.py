@@ -5,7 +5,12 @@
   （無条件: 現在幅が既定幅 100px の列や幅未設定の列も対象で、
   未設定は既定 100px として扱う）
 - ``wrap``: 内容が列幅に収まらないのに WRAP が未設定
+  （``data_row_height_px`` 固定の対象は対象外: 固定行高の対象では、
+  行高を固定する代わりに内容が見切れることを設計として受け入れて
+  いるため、折り返しの未設定は違反にしない）
 - ``row_height``: 推定必要行高 > 現在の行高
+  （``data_row_height_px`` 固定の対象では、内容からの推定はせず、
+  行高が固定値と異なること自体を違反とし、期待値は固定値）
 - ``background``: ``background_rule`` 有効時、データ行のセルに背景色が
   設定されている（ヘッダー行は対象外、白の明示設定も違反）
 - ``checkbox``: ``checkbox_columns`` で列挙した列について、データ行の
@@ -15,9 +20,9 @@
   （ヘッダー行を含む）のセルの実効の縦位置が設定値と異なる
   （未設定も不一致として扱う。背景色ルールと違いヘッダー行も対象）
 
-``fix_sheet`` は書式（列幅の拡大・WRAP 設定・行高の拡大）と入力規則
-（チェックボックスの BOOLEAN 設定）のみを直す。値・数式には絶対に
-触らない。
+``fix_sheet`` は書式（列幅の拡大・WRAP 設定・行高の調整。固定行高の
+対象では拡大ではなく固定値への一致）と入力規則（チェックボックスの
+BOOLEAN 設定）のみを直す。値・数式には絶対に触らない。
 """
 
 from __future__ import annotations
@@ -266,25 +271,26 @@ def check_sheet(gateway: SheetsGateway, target: Target, m: Measures) -> list[Vio
                 )
             )
 
-    for row in range(1, n_rows):
-        for col in range(n_cols):
-            if not _segment_overflows(state, row, col, m):
-                continue
-            strategy = _format(state, row, col).get("wrapStrategy")
-            if strategy != "WRAP":
-                letter = column_letter(col)
-                violations.append(
-                    Violation(
-                        kind="wrap",
-                        location=f"{letter}{row + 1}",
-                        expected="WRAP",
-                        actual=strategy or "未設定",
-                        detail=(
-                            f"セル {letter}{row + 1} の内容が列幅に収まらないが"
-                            "折り返しが未設定"
-                        ),
+    if target.data_row_height_px is None:
+        for row in range(1, n_rows):
+            for col in range(n_cols):
+                if not _segment_overflows(state, row, col, m):
+                    continue
+                strategy = _format(state, row, col).get("wrapStrategy")
+                if strategy != "WRAP":
+                    letter = column_letter(col)
+                    violations.append(
+                        Violation(
+                            kind="wrap",
+                            location=f"{letter}{row + 1}",
+                            expected="WRAP",
+                            actual=strategy or "未設定",
+                            detail=(
+                                f"セル {letter}{row + 1} の内容が列幅に収まらないが"
+                                "折り返しが未設定"
+                            ),
+                        )
                     )
-                )
 
     if target.background_rule:
         for row in range(1, n_rows):
@@ -359,15 +365,33 @@ def check_sheet(gateway: SheetsGateway, target: Target, m: Measures) -> list[Vio
                 )
             )
 
+    pinned_height = target.data_row_height_px
     for row in range(1, n_rows):
         if not any(_cell(state, row, col) != "" for col in range(n_cols)):
             continue  # 内容のない行は見切れの対象外（グリッドの残り行など）
+        actual_height = _height(state, row)
+        if pinned_height is not None:
+            # 固定行高の対象では固定値が正。内容からの推定で上書きしない
+            # （writer の追加時固定と判定をそろえる）
+            if actual_height != pinned_height:
+                violations.append(
+                    Violation(
+                        kind="row_height",
+                        location=f"{row + 1}行目",
+                        expected=pinned_height,
+                        actual=actual_height,
+                        detail=(
+                            f"{row + 1}行目の行高 {actual_height}px が"
+                            f"固定行高 {pinned_height}px と異なる"
+                        ),
+                    )
+                )
+            continue
         lines = max(
             (_display_lines(state, row, col, m) for col in range(n_cols)),
             default=1,
         )
         needed_height = mz.row_height_px(lines, m)
-        actual_height = _height(state, row)
         if needed_height > actual_height:
             violations.append(
                 Violation(
