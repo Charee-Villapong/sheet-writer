@@ -8,11 +8,40 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 CLI_PATH = "/opt/hatch/bin/hatch_gws_cli"
+
+# hatch_gws_cli へは body を --json 1 引数で渡すため、Linux の 1 引数
+# 上限（128KB）を超えると Argument list too long で失敗する。値の
+# 書き込み後に書式 batchUpdate が失敗すると、再試行で値が二重に
+# 書かれる事故になるので、body はこの上限未満に分割して送る。
+_MAX_BODY_BYTES = 80_000
+
+
+def _body_bytes(body: dict) -> int:
+    return len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+
+
+def _chunk_items(items: list, wrap) -> list[list]:
+    """items を wrap(chunk) の JSON が上限未満になるよう分割する。
+
+    1 件だけで上限を超える場合はその 1 件をそのまま返す（分割不能）。
+    """
+    chunks: list[list] = []
+    current: list = []
+    for item in items:
+        if current and _body_bytes(wrap(current + [item])) > _MAX_BODY_BYTES:
+            chunks.append(current)
+            current = [item]
+        else:
+            current.append(item)
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def quote_tab(tab: str) -> str:
@@ -103,39 +132,85 @@ class CliGateway:
     def append_values(
         self, spreadsheet_id: str, range_a1: str, values: list[list[str]]
     ) -> str:
-        payload = self._call(
-            ["spreadsheets", "values", "append"],
-            params={
-                "spreadsheetId": spreadsheet_id,
-                "range": range_a1,
-                "valueInputOption": "USER_ENTERED",
-                "insertDataOption": "INSERT_ROWS",
-            },
-            body={"values": values},
-        )
-        updates = payload.get("updates", {})
-        return str(updates.get("updatedRange", ""))
+        first_range = ""
+        for chunk in _chunk_items(values, lambda rows: {"values": rows}):
+            payload = self._call(
+                ["spreadsheets", "values", "append"],
+                params={
+                    "spreadsheetId": spreadsheet_id,
+                    "range": range_a1,
+                    "valueInputOption": "USER_ENTERED",
+                    "insertDataOption": "INSERT_ROWS",
+                },
+                body={"values": chunk},
+            )
+            if not first_range:
+                updates = payload.get("updates", {})
+                first_range = str(updates.get("updatedRange", ""))
+        return first_range
 
     def update_values(
         self, spreadsheet_id: str, range_a1: str, values: list[list[str]]
     ) -> str:
-        payload = self._call(
-            ["spreadsheets", "values", "update"],
-            params={
-                "spreadsheetId": spreadsheet_id,
-                "range": range_a1,
-                "valueInputOption": "USER_ENTERED",
-            },
-            body={"values": values},
+        chunks = _chunk_items(values, lambda rows: {"values": rows})
+        if len(chunks) == 1:
+            payload = self._call(
+                ["spreadsheets", "values", "update"],
+                params={
+                    "spreadsheetId": spreadsheet_id,
+                    "range": range_a1,
+                    "valueInputOption": "USER_ENTERED",
+                },
+                body={"values": values},
+            )
+            return str(payload.get("updatedRange", ""))
+        # 分割時は範囲の開始行をずらして順に書く。範囲を解釈できない
+        # 場合は分割せず 1 回で送る（従来挙動に倒す）
+        match = re.fullmatch(
+            r"(?P<tab>.+!)(?P<col>[A-Z]+)(?P<row>\d+)" r"(?::(?P<end_col>[A-Z]+)\d+)?",
+            range_a1,
         )
-        return str(payload.get("updatedRange", ""))
+        if match is None:
+            payload = self._call(
+                ["spreadsheets", "values", "update"],
+                params={
+                    "spreadsheetId": spreadsheet_id,
+                    "range": range_a1,
+                    "valueInputOption": "USER_ENTERED",
+                },
+                body={"values": values},
+            )
+            return str(payload.get("updatedRange", ""))
+        first_range = ""
+        offset = 0
+        for chunk in chunks:
+            start = int(match.group("row")) + offset
+            end_col = match.group("end_col") or match.group("col")
+            sub_range = (
+                f"{match.group('tab')}{match.group('col')}{start}"
+                f":{end_col}{start + len(chunk) - 1}"
+            )
+            payload = self._call(
+                ["spreadsheets", "values", "update"],
+                params={
+                    "spreadsheetId": spreadsheet_id,
+                    "range": sub_range,
+                    "valueInputOption": "USER_ENTERED",
+                },
+                body={"values": chunk},
+            )
+            if not first_range:
+                first_range = str(payload.get("updatedRange", ""))
+            offset += len(chunk)
+        return first_range
 
     def batch_update(self, spreadsheet_id: str, requests: list[dict]) -> None:
-        self._call(
-            ["spreadsheets", "batchUpdate"],
-            params={"spreadsheetId": spreadsheet_id},
-            body={"requests": requests},
-        )
+        for chunk in _chunk_items(requests, lambda reqs: {"requests": reqs}):
+            self._call(
+                ["spreadsheets", "batchUpdate"],
+                params={"spreadsheetId": spreadsheet_id},
+                body={"requests": chunk},
+            )
         return None
 
     def get_state(self, spreadsheet_id: str, tab: str) -> SheetState:

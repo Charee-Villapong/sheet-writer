@@ -21,6 +21,7 @@ from sheet_writer.gateway import SheetsGateway, SheetState, quote_tab
 # 継承してよい書式キー（API の出力専用キーは送り返さない）
 _INHERIT_KEYS = (
     "backgroundColor",
+    "backgroundColorStyle",
     "horizontalAlignment",
     "verticalAlignment",
     "numberFormat",
@@ -43,6 +44,7 @@ _FORMAT_RESET_KEYS = (
 # 検証で突き合わせる書式キー
 _VERIFY_FORMAT_KEYS = (
     "backgroundColor",
+    "backgroundColorStyle",
     "horizontalAlignment",
     "verticalAlignment",
     "numberFormat",
@@ -228,7 +230,14 @@ def _backgrounds(formats: list[list[dict]], row: int, n_cols: int) -> list:
     if row < 0 or row >= len(formats):
         return [None] * n_cols
     return [
-        formats[row][col].get("backgroundColor") if col < len(formats[row]) else None
+        (
+            (
+                formats[row][col].get("backgroundColor"),
+                formats[row][col].get("backgroundColorStyle"),
+            )
+            if col < len(formats[row])
+            else None
+        )
         for col in range(n_cols)
     ]
 
@@ -251,7 +260,15 @@ def _dimension_request(
 
 
 def _format_request(sheet_id: int, row: int, col: int, fmt: dict) -> dict:
-    fields = "userEnteredFormat(" + ",".join(fmt.keys()) + ")"
+    # 背景色は両キーを常にマスクに挙げる。意図に無い側（特に
+    # backgroundColorStyle）が書込先セルに残っていると、継承した
+    # backgroundColor より優先されて意図しない背景色になるため、
+    # マスクに挙げて残留を消す（cell にある側はそのまま適用される）
+    keys = list(fmt.keys())
+    for key in _BACKGROUND_KEYS:
+        if key not in keys:
+            keys.append(key)
+    fields = "userEnteredFormat(" + ",".join(keys) + ")"
     return {
         "repeatCell": {
             "range": {
@@ -421,7 +438,7 @@ def append_rows(
                 # anchor 経路は既存セルへ直接書くため、意図書式が空でも
                 # 全継承キーをマスクに挙げて残留書式を消す
                 requests.append(_reset_format_request(sheet_id, row_index, col, fmt))
-            elif fmt:
+            else:
                 requests.append(_format_request(sheet_id, row_index, col, fmt))
 
     intended_heights: dict[int, int] = {}
