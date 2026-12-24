@@ -131,6 +131,12 @@ def _entered_at(state: SheetState, row: int, col: int) -> dict:
     return {}
 
 
+def _value_at(state: SheetState | None, row: int, col: int) -> str:
+    if state is None or row >= len(state.values) or col >= len(state.values[row]):
+        return ""
+    return state.values[row][col]
+
+
 def column_letter(index0: int) -> str:
     letter = ""
     index0 += 1
@@ -483,6 +489,7 @@ def append_rows(
         n_cols,
         intended_header_height=intended_header_height,
         background_rule=target.background_rule,
+        before=state,
     )
     return AppendResult(
         appended_rows=appended_rows,
@@ -502,6 +509,7 @@ def _verify(
     n_cols: int,
     intended_header_height: int | None = None,
     background_rule: bool = False,
+    before: SheetState | None = None,
 ) -> None:
     after = gateway.get_state(target.spreadsheet_id, target.tab)
     problems: list[str] = []
@@ -530,7 +538,11 @@ def _verify(
         padded = [
             actual_values[c] if c < len(actual_values) else "" for c in range(n_cols)
         ]
-        expected = [row[c] if c < len(row) else "" for c in range(n_cols)]
+        # 渡していない列は書き込まないので、書き込み前の値のままかを見る
+        expected = [
+            row[c] if c < len(row) else _value_at(before, row_index, c)
+            for c in range(n_cols)
+        ]
         values_match = all(
             padded[c] == expected[c]
             or _entered_value_matches(expected[c], _entered_at(after, row_index, c))
