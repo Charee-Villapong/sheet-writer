@@ -259,15 +259,23 @@ def _dimension_request(
     }
 
 
-def _format_request(sheet_id: int, row: int, col: int, fmt: dict) -> dict:
-    # 背景色は両キーを常にマスクに挙げる。意図に無い側（特に
+def _format_request(
+    sheet_id: int, row: int, col: int, fmt: dict, *, reset_background: bool = True
+) -> dict:
+    """セル1つの書式リクエストを作る。
+
+    reset_background が真なら、fmt に無い背景色を消す（行の追加用）。
+    既存セルの一部の書式だけを直すときは偽にし、背景色に触らない。
+    """
+    # 追加行では、背景色は両キーを常にマスクに挙げる。意図に無い側（特に
     # backgroundColorStyle）が書込先セルに残っていると、継承した
     # backgroundColor より優先されて意図しない背景色になるため、
     # マスクに挙げて残留を消す（cell にある側はそのまま適用される）
     keys = list(fmt.keys())
-    for key in _BACKGROUND_KEYS:
-        if key not in keys:
-            keys.append(key)
+    if reset_background:
+        for key in _BACKGROUND_KEYS:
+            if key not in keys:
+                keys.append(key)
     fields = "userEnteredFormat(" + ",".join(keys) + ")"
     return {
         "repeatCell": {
