@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(parsed, list):
             print(f"--row は JSON 配列で指定してください: {raw}", file=sys.stderr)
             return 2
-        rows.append([str(cell) for cell in parsed])
+        rows.append(["" if cell is None else str(cell) for cell in parsed])
 
     try:
         result = append_rows(gateway, target, rows, config.measures)
