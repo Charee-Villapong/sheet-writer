@@ -70,6 +70,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"修正: {violation.kind} {violation.location}: {violation.detail}"
                 )
+            remaining = check_sheet(gateway, target, config.measures)
+            if remaining:
+                print(
+                    f"{len(fixed)} 件を修正しましたが、"
+                    f"{len(remaining)} 件の違反が残っています"
+                )
+                return 1
             print(f"書式の自動修正が完了しました（{len(fixed)} 件）")
             return 0
         violations = check_sheet(gateway, target, config.measures)
@@ -95,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(parsed, list):
             print(f"--row は JSON 配列で指定してください: {raw}", file=sys.stderr)
             return 2
-        rows.append([str(cell) for cell in parsed])
+        rows.append(["" if cell is None else str(cell) for cell in parsed])
 
     try:
         result = append_rows(gateway, target, rows, config.measures)

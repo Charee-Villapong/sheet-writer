@@ -453,7 +453,13 @@ def fix_sheet(gateway: SheetsGateway, target: Target, m: Measures) -> list[Viola
                     requests.append(_dimension_request(sheet_id, "COLUMNS", col, final))
                 grown_columns.add(col)
             requests.append(
-                _format_request(sheet_id, row, col, {"wrapStrategy": "WRAP"})
+                _format_request(
+                    sheet_id,
+                    row,
+                    col,
+                    {"wrapStrategy": "WRAP"},
+                    reset_background=False,
+                )
             )
         elif violation.kind == "background":
             letter = "".join(ch for ch in str(violation.location) if ch.isalpha())
@@ -472,6 +478,7 @@ def fix_sheet(gateway: SheetsGateway, target: Target, m: Measures) -> list[Viola
                     row,
                     col,
                     {"verticalAlignment": target.vertical_alignment},
+                    reset_background=False,
                 )
             )
         elif violation.kind == "checkbox":
