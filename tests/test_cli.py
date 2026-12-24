@@ -151,3 +151,50 @@ def test_target_columns_from_config_are_used(tmp_path, install_gateway, m):
     assert gateway.state.cell_formats[2][1].get("wrapStrategy") == "WRAP"
     # 参考: ColumnPolicy の生成が config 形式と一致していることも確認する
     assert ColumnPolicy(mode="wrap", width_px=300).width_px == 300
+
+
+class TestReviewRegressions:
+    def test_fix_returns_nonzero_when_violation_remains(
+        self, tmp_path, install_gateway, capsys
+    ):
+        install_gateway(dirty_gateway(ignore_column_widths=True))
+        config = write_cli_config(tmp_path)
+        assert cli_module.main(argv("check", config, "--fix")) == 1
+        assert "違反が残っています" in capsys.readouterr().out
+
+    def test_append_null_becomes_empty_cell(self, tmp_path, install_gateway):
+        gateway = install_gateway(clean_gateway())
+        config = write_cli_config(tmp_path)
+        assert cli_module.main(argv("append", config, "--row", '["x", null]')) == 0
+        assert gateway.state.values[2] == ["x", ""]
+
+    def test_fix_wrap_keeps_existing_background(self, tmp_path, install_gateway):
+        red = {"backgroundColor": {"red": 1}}
+        state = make_state(
+            [["名前", "メモ"], ["abc", "あ" * 60]],
+            column_widths=[100, 300],
+            row_heights=[38, 26],
+            cell_formats=[[{}, {}], [{}, red]],
+        )
+        gateway = install_gateway(FakeGateway(state))
+        config = write_cli_config(tmp_path)
+        assert cli_module.main(argv("check", config, "--fix")) == 0
+        fixed = gateway.state.cell_formats[1][1]
+        assert fixed["wrapStrategy"] == "WRAP"
+        assert fixed["backgroundColor"] == {"red": 1}
+
+    def test_anchor_append_accepts_prefilled_omitted_column(
+        self, tmp_path, install_gateway
+    ):
+        state = make_state(
+            [["番号", "名前", "済"], ["1", "a", "FALSE"], ["", "", "FALSE"]],
+            column_widths=[100, 300, 100],
+            row_heights=[38, 26, 26],
+        )
+        gateway = install_gateway(FakeGateway(state))
+        path = write_cli_config(tmp_path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["targets"][TARGET_NAME]["append_anchor_column"] = "B"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        assert cli_module.main(argv("append", path, "--row", '["2", "b"]')) == 0
+        assert gateway.state.values[2] == ["2", "b", "FALSE"]
